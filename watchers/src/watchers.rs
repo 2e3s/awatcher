@@ -133,26 +133,43 @@ async fn filter_first_supported(
     None
 }
 
+/// How long to wait before looking for a supported watcher again.
+const SELECTION_RETRY: Duration = Duration::from_secs(5);
+
 pub async fn run_first_supported(client: Arc<ReportClient>, watcher_type: &WatcherType) -> bool {
-    let supported_watcher = filter_first_supported(&client, watcher_type).await;
-    if let Some(mut watcher) = supported_watcher {
-        info!("Starting {watcher_type} watcher");
-        loop {
-            let sleep_time = watcher_type.sleep_time(&client.config);
-
-            match timeout(sleep_time, watcher.run_iteration(&client)).await {
-                Ok(Ok(())) => { /* Successfully completed. */ }
-                Ok(Err(e)) => {
-                    error!("Error on {watcher_type} iteration: {e}");
-                }
-                Err(_) => {
-                    error!("Timeout on {watcher_type} iteration after {sleep_time:?}");
-                }
-            }
-
-            sleep(sleep_time).await;
+    // No watcher may be able to run *yet*: the X11 window watcher needs a focused window, which
+    // an empty desktop right after login doesn't have, and a compositor may not be ready. Giving
+    // up would end the whole process (main returns when either watcher does), taking the other
+    // watcher type down with it, so keep looking until one can run.
+    let mut warned = false;
+    let mut watcher = loop {
+        if let Some(watcher) = filter_first_supported(&client, watcher_type).await {
+            break watcher;
         }
-    }
+        if !warned {
+            warn!(
+                "No {watcher_type} watcher can run yet, retrying every {}s (-vvv shows why)",
+                SELECTION_RETRY.as_secs()
+            );
+            warned = true;
+        }
+        sleep(SELECTION_RETRY).await;
+    };
 
-    false
+    info!("Starting {watcher_type} watcher");
+    loop {
+        let sleep_time = watcher_type.sleep_time(&client.config);
+
+        match timeout(sleep_time, watcher.run_iteration(&client)).await {
+            Ok(Ok(())) => { /* Successfully completed. */ }
+            Ok(Err(e)) => {
+                error!("Error on {watcher_type} iteration: {e}");
+            }
+            Err(_) => {
+                error!("Timeout on {watcher_type} iteration after {sleep_time:?}");
+            }
+        }
+
+        sleep(sleep_time).await;
+    }
 }
