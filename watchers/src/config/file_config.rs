@@ -332,6 +332,32 @@ match-title = '.*\*.*'
     }
 
     #[rstest]
+    fn regex_alternatives() {
+        let mut file = NamedTempFile::new().unwrap();
+        write!(
+            file,
+            r#"
+[[awatcher.filters]]
+match-title = "Bank|Private (.+)"
+replace-title = "$1"
+        "#
+        )
+        .unwrap();
+
+        let config = FileConfig::new(Some(file.path().to_path_buf())).unwrap();
+        assert_eq!(1, config.client.filters.len());
+        let filter = &config.client.filters[0];
+        assert!(matches!(
+            filter.apply("firefox", "Private draft"),
+            FilterResult::Replace(replacement) if replacement.replace_title.as_deref() == Some("draft")
+        ));
+        assert!(matches!(
+            filter.apply("firefox", "Bank holiday"),
+            FilterResult::Skip
+        ));
+    }
+
+    #[rstest]
     fn invalid_escape_in_double_quoted_string() {
         let mut file = NamedTempFile::new().unwrap();
         // A single backslash in a double-quoted TOML string is an invalid escape

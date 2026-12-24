@@ -15,6 +15,18 @@ pub struct Filter {
     replace_title: Option<String>,
 }
 
+fn full_match_regex(s: &str) -> Result<Regex, regex::Error> {
+    let regex = Regex::new(&format!("^{s}$"))?;
+    // A group would end the flag "m" before $, so patterns with "(?m)" stay as they are.
+    let multiline = Regex::new(r"\(\?[a-zA-Z-]*m[a-zA-Z-]*\)")?;
+    if s.contains('|') && !multiline.is_match(s) {
+        // Without a group, ^ belongs only to the first alternative and $ only to the last one.
+        // Patterns like "*word|other" are valid only right after ^, so they can't be grouped.
+        return Ok(Regex::new(&format!("^(?:{s})$")).unwrap_or(regex));
+    }
+    Ok(regex)
+}
+
 fn string_to_regex<'de, D>(d: D) -> Result<Option<Regex>, D::Error>
 where
     D: Deserializer<'de>,
@@ -22,7 +34,7 @@ where
     let s = <Option<String>>::deserialize(d)?;
 
     if let Some(s) = s {
-        match format!("^{s}$").parse() {
+        match full_match_regex(&s) {
             Ok(regex) => Ok(Some(regex)),
             Err(err) => Err(D::Error::custom(err)),
         }
@@ -154,6 +166,30 @@ mod tests {
         ("org.kde.dolphin", "/home/user"),
         Some((None, None))
     )]
+    #[case::alternatives(
+        (Some("firefox|chrome"), None),
+        (None, None),
+        ("chrome", "title"),
+        Some((None, None))
+    )]
+    #[case::alternatives_partial(
+        (Some("firefox|chrome"), None),
+        (None, None),
+        ("firefox-or-chrome", "title"),
+        None
+    )]
+    #[case::leading_quantifier(
+        (Some("*dolphin|firefox"), None),
+        (None, None),
+        ("org.kde.dolphin", "title"),
+        Some((None, None))
+    )]
+    #[case::multiline(
+        (None, Some("(?m)Bank|Private")),
+        (None, None),
+        ("firefox", "Bank\nsecond line"),
+        Some((None, None))
+    )]
     fn replacement(
         #[case] matches: (Option<&str>, Option<&str>),
         #[case] replaces: (Option<&str>, Option<&str>),
@@ -166,8 +202,8 @@ mod tests {
 
         let option_string = |s: &str| s.to_string();
         let filter = Filter {
-            match_app_id: match_app_id.map(|s| format!("^{s}$").parse().unwrap()),
-            match_title: match_title.map(|s| format!("^{s}$").parse().unwrap()),
+            match_app_id: match_app_id.map(|s| full_match_regex(s).unwrap()),
+            match_title: match_title.map(|s| full_match_regex(s).unwrap()),
             replace_app_id: replace_app_id.map(option_string),
             replace_title: replace_title.map(option_string),
         };
@@ -182,5 +218,11 @@ mod tests {
             }),
         };
         assert_eq!(expect_replacement, replacement);
+    }
+
+    #[test]
+    fn unbalanced_group() {
+        // Must stay an error, although "^(?:)|()$" is valid.
+        assert!(full_match_regex(")|(").is_err());
     }
 }
