@@ -4288,6 +4288,7 @@ dependencies = [
  "gethostname 1.0.2",
  "log",
  "regex",
+ "regex-syntax 0.8.5",
  "rstest",
  "serde",
  "serde_default",

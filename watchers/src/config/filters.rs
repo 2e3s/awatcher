@@ -1,4 +1,5 @@
 use regex::Regex;
+use regex_syntax::ast::{parse::Parser, Ast};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 
@@ -16,15 +17,18 @@ pub struct Filter {
 }
 
 fn full_match_regex(s: &str) -> Result<Regex, regex::Error> {
-    let regex = Regex::new(&format!("^{s}$"))?;
-    // A group would end the flag "m" before $, so patterns with "(?m)" stay as they are.
-    let multiline = Regex::new(r"\(\?[a-zA-Z-]*m[a-zA-Z-]*\)")?;
-    if s.contains('|') && !multiline.is_match(s) {
-        // Without a group, ^ belongs only to the first alternative and $ only to the last one.
-        // Patterns like "*word|other" are valid only right after ^, so they can't be grouped.
-        return Ok(Regex::new(&format!("^(?:{s})$")).unwrap_or(regex));
+    let mut pattern = format!("^{s}$");
+    let regex = Regex::new(&pattern)?;
+    if let Ok(Ast::Alternation(alternation)) = &Parser::new().parse(&pattern) {
+        // Here ^ belongs only to the first alternative and $ only to the last one.
+        // Add the missing ones from the end, so that the offsets stay valid.
+        for pair in alternation.asts.windows(2).rev() {
+            let (end, start) = (pair[0].span().end.offset, pair[1].span().start.offset);
+            pattern.replace_range(end..start, "$|^");
+        }
     }
-    Ok(regex)
+    // Keep the pattern as it is if the added anchors exceed a limit of the regex crate.
+    Ok(Regex::new(&pattern).unwrap_or(regex))
 }
 
 fn string_to_regex<'de, D>(d: D) -> Result<Option<Regex>, D::Error>
@@ -184,10 +188,34 @@ mod tests {
         ("org.kde.dolphin", "title"),
         Some((None, None))
     )]
+    #[case::leading_quantifier_partial(
+        (Some("*dolphin|firefox"), None),
+        (None, None),
+        ("dolphin-emu", "title"),
+        None
+    )]
     #[case::multiline(
         (None, Some("(?m)Bank|Private")),
         (None, None),
         ("firefox", "Bank\nsecond line"),
+        Some((None, None))
+    )]
+    #[case::multiline_spaced_flag(
+        (None, Some("(?x)( ?m)Bank|Private")),
+        (None, None),
+        ("firefox", "Private\nsecond line"),
+        Some((None, None))
+    )]
+    #[case::multiline_partial(
+        (None, Some("(?m)Bank|Private")),
+        (None, None),
+        ("firefox", "Bank holiday\nsecond line"),
+        None
+    )]
+    #[case::nested_and_escaped(
+        (None, Some(r"Bank|(Inbox|Drafts) \| Mail|Private")),
+        (None, None),
+        ("firefox", "Drafts | Mail"),
         Some((None, None))
     )]
     fn replacement(
