@@ -122,6 +122,7 @@ Matches are case sensitive regular expressions between implicit ^ and $:
 - `.*` matches any number of any characters
 - `.+` matches 1 or more any characters.
 - `word` is an exact match.
+- `word|other` is an exact match of either one.
 - Use escapes `\` to match special characters literally, e.g. `org\.kde\.Dolphin`.
   The config file is TOML, where a backslash in a double-quoted string is an escape character itself,
   so keep it as-is by using a single-quoted (literal) string, e.g. `match-app-id = 'org\.kde\.Dolphin'`,

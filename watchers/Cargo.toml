@@ -29,6 +29,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_default = "0.2.0"
 serde_json = "1.0.132"
 regex = "1.11.1"
+regex-syntax = "0.8.5"
 gethostname = "1.0.2"
 log = { workspace = true }
 anyhow = { workspace = true }
