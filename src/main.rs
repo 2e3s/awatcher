@@ -72,22 +72,25 @@ async fn main() -> anyhow::Result<(), Box<dyn Error>> {
     #[cfg(not(feature = "bundle"))]
     {
         tokio::select!(
-            _ = tokio::spawn(idle_future) => Ok(()),
-            _ = tokio::spawn(active_window_future) => Ok(()),
-            () = sigterm => Ok(()),
-            () = sigint => Ok(()),
+            _ = tokio::spawn(idle_future) => {},
+            _ = tokio::spawn(active_window_future) => {},
+            () = sigterm => {},
+            () = sigint => {},
         )
     }
 
     #[cfg(feature = "bundle")]
     {
         tokio::select!(
-            _ = bundle_handle => Ok(()),
-            _ = tokio::spawn(idle_future) => Ok(()),
-            _ = tokio::spawn(active_window_future) => Ok(()),
-            () = sigterm => Ok(()),
-            () = sigint => Ok(()),
-            _ = shutdown_recv.recv() => Ok(()),
-        )
+            _ = bundle_handle => {},
+            _ = tokio::spawn(idle_future) => {},
+            _ = tokio::spawn(active_window_future) => {},
+            () = sigterm => {},
+            () = sigint => {},
+            _ = shutdown_recv.recv() => {},
+        );
     }
+
+    client.flush()?;
+    Ok(())
 }

@@ -1,16 +1,23 @@
 use super::config::{Config, FilterResult};
 use crate::watchers::idle::Status;
 use anyhow::Context;
-use aw_client_rust::{AwClient, Event as AwEvent};
+use aw_client_rust::{
+    queue::{default_queue_path, RequestQueue},
+    AwClient, Event as AwEvent,
+};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::error::Error;
-use std::future::Future;
+use std::path::PathBuf;
+
+#[cfg(test)]
+mod tests;
 
 pub struct ReportClient {
     pub client: AwClient,
     pub config: Config,
+    queue: Option<RequestQueue>,
     idle_bucket_name: String,
     active_window_bucket_name: String,
 }
@@ -27,41 +34,36 @@ impl ReportClient {
         let hostname = gethostname::gethostname().into_string().unwrap();
         let idle_bucket_name = format!("aw-watcher-afk_{hostname}");
         let active_window_bucket_name = format!("aw-watcher-window_{hostname}");
-        if !config.no_server {
-            Self::create_bucket(&client, &idle_bucket_name, "afkstatus").await?;
-            Self::create_bucket(&client, &active_window_bucket_name, "currentwindow").await?;
-        }
+        let queue = if config.no_server {
+            None
+        } else {
+            // Keep pending activity for different servers and testing ports separate.
+            let path = queue_path(client.baseurl.host_str().unwrap(), config.port)?;
+            let queue = client
+                .request_queue_at(path)
+                .context("Failed to open the heartbeat queue")?;
+            queue.register_bucket(&idle_bucket_name, "afkstatus");
+            queue.register_bucket(&active_window_bucket_name, "currentwindow");
+            Some(queue)
+        };
 
         Ok(Self {
             client,
             config,
+            queue,
             idle_bucket_name,
             active_window_bucket_name,
         })
     }
 
-    async fn run_with_retries<F, Fut, T, E>(f: F) -> Result<T, E>
-    where
-        F: Fn() -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-        E: std::error::Error + Send + Sync + 'static,
-    {
-        for (attempt, &secs) in [1, 2, 4].iter().enumerate() {
-            match f().await {
-                Ok(val) => return Ok(val),
-                Err(e)
-                    if e.to_string()
-                        .contains("tcp connect error: Connection refused") =>
-                {
-                    warn!("Failed to connect on attempt #{attempt}, retrying: {e}");
-
-                    tokio::time::sleep(tokio::time::Duration::from_secs(secs)).await;
-                }
-                Err(e) => return Err(e),
-            }
+    /// Persist the last merged samples before the watcher tasks are stopped.
+    pub fn flush(&self) -> anyhow::Result<()> {
+        if let Some(queue) = &self.queue {
+            queue
+                .flush()
+                .context("Failed to flush the heartbeat queue")?;
         }
-
-        f().await
+        Ok(())
     }
 
     pub async fn ping(
@@ -83,19 +85,13 @@ impl ReportClient {
             data,
         };
 
-        if self.config.no_server {
-            return Ok(());
-        }
-
-        let pulsetime = (self.config.idle_timeout + self.config.poll_time_idle).num_seconds();
-        let request = || {
-            self.client
+        if let Some(queue) = &self.queue {
+            let pulsetime = (self.config.idle_timeout + self.config.poll_time_idle).num_seconds();
+            queue
                 .heartbeat(&self.idle_bucket_name, &event, pulsetime as f64)
-        };
-
-        Self::run_with_retries(request)
-            .await
-            .with_context(|| "Failed to send heartbeat")
+                .context("Failed to queue heartbeat")?;
+        }
+        Ok(())
     }
 
     pub async fn send_active_window(&self, app_id: &str, title: &str) -> anyhow::Result<()> {
@@ -133,22 +129,17 @@ impl ReportClient {
             data,
         };
 
-        if self.config.no_server {
-            return Ok(());
+        if let Some(queue) = &self.queue {
+            let interval_margin = self.config.poll_time_window.num_seconds() + 1;
+            queue
+                .heartbeat(
+                    &self.active_window_bucket_name,
+                    &event,
+                    interval_margin as f64,
+                )
+                .context("Failed to queue heartbeat for active window")?;
         }
-
-        let interval_margin = self.config.poll_time_window.num_seconds() + 1;
-        let request = || {
-            self.client.heartbeat(
-                &self.active_window_bucket_name,
-                &event,
-                interval_margin as f64,
-            )
-        };
-
-        Self::run_with_retries(request)
-            .await
-            .with_context(|| "Failed to send heartbeat for active window")
+        Ok(())
     }
 
     fn get_filtered_data(&self, app_id: &str, title: &str) -> Option<(String, String)> {
@@ -176,18 +167,6 @@ impl ReportClient {
             }
             FilterResult::Skip => Some((app_id.to_string(), title.to_string())),
         }
-    }
-
-    async fn create_bucket(
-        client: &AwClient,
-        bucket_name: &str,
-        bucket_type: &str,
-    ) -> anyhow::Result<()> {
-        let request = || client.create_bucket_simple(bucket_name, bucket_type);
-
-        Self::run_with_retries(request)
-            .await
-            .with_context(|| format!("Failed to create bucket {bucket_name}"))
     }
 
     pub async fn handle_idle_status(&self, status: Status) -> anyhow::Result<()> {
@@ -254,4 +233,14 @@ impl ReportClient {
             self.ping(false, last_input_time, TimeDelta::zero()).await
         }
     }
+}
+
+fn queue_path(host: &str, port: u16) -> anyhow::Result<PathBuf> {
+    let path =
+        default_queue_path("awatcher", false).context("No heartbeat queue data directory")?;
+    Ok(path
+        .with_file_name("awatcher")
+        .join(host)
+        .join(port.to_string())
+        .join(path.file_name().unwrap()))
 }
